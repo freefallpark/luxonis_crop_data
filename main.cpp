@@ -19,7 +19,7 @@
  */
 int main() {
   // Connect to Camera
-  auto device = std::make_shared<dai::Device>();
+  auto device = std::make_shared<dai::Device>(dai::UsbSpeed::SUPER_PLUS);
   auto pipeline = std::make_shared<dai::Pipeline>(device);
 
   // Create Camera Node
@@ -29,11 +29,13 @@ int main() {
 
   // Create Image Manip Node
   auto manip_node = pipeline->create<dai::node::ImageManip>()->build();
+
+  // Link Camera Output to Manip Input
   cam_node_output->link(manip_node->inputImage);
+
+  // Initialize Image Manip Node
   manip_node->initialConfig->setOutputSize(
       1280, 720 ,dai::ImageManipConfig::ResizeMode::CENTER_CROP);
-
-  // Initialize with type, and output size
   manip_node->initialConfig->setFrameType(dai::ImgFrame::Type::NV12);
   manip_node->setMaxOutputFrameSize(1280*720*3);
 
@@ -57,8 +59,17 @@ int main() {
   auto Zoom = [](double zoom, uint32_t length) -> uint32_t {
     return static_cast<uint32_t>(length/zoom);
   };
+  auto CalcLatency = [](const std::chrono::steady_clock::time_point& capture_time) {
+    using namespace std::chrono;
+    return duration_cast<milliseconds>(steady_clock::now() - capture_time).count();
+  };
   std::string crop_msg;
+  auto width = Zoom(current_zoom, max_width);
+  auto height = Zoom(current_zoom, max_height);
+  uint32_t x_crop = static_cast<uint32_t>( (max_width - width)/2 );
+  uint32_t y_crop = static_cast<uint32_t>( (max_height - height)/2 );
   while(true) {
+    auto img = img_queue->get<dai::ImgFrame>();
     if( auto key_press = cv::waitKey(1); key_press != -1) {
       if(key_press == 'q') {break;}
       if(key_press == 82 || key_press == 84){
@@ -70,42 +81,42 @@ int main() {
         }
         if(current_zoom < 1) { current_zoom = 1; }
         if(current_zoom > 5) {current_zoom = 5; }
-        auto width = Zoom(current_zoom, max_width);
-        auto height = Zoom(current_zoom, max_height);
-        uint32_t x_crop = static_cast<uint32_t>( (max_width - width)/2 );
-        uint32_t y_crop = static_cast<uint32_t>( (max_height - height)/2 );
-        crop_msg = "(width, height, x_crop, y_crop): ("
-            + std::to_string(width)
-            + ", " + std::to_string( height)
-            + ", " + std::to_string(x_crop)
-            + ", " + std::to_string(y_crop) +  ")";
+        width = Zoom(current_zoom, max_width);
+        height = Zoom(current_zoom, max_height);
+        x_crop = static_cast<uint32_t>( (max_width - width)/2 );
+        y_crop = static_cast<uint32_t>( (max_height - height)/2 );
 
         // Docs Say that we have to reconfig everything not just what we want to change.
         // Order matters
         auto cfg = std::make_shared<dai::ImageManipConfig>();
         cfg->setFrameType(dai::ImgFrame::Type::NV12);  //type
         cfg->addCrop(x_crop, y_crop, width, height);  // crop
-        cfg->setOutputSize(1280,720,dai::ImageManipConfig::ResizeMode::CENTER_CROP);
+        cfg->setOutputSize(1280, 720,dai::ImageManipConfig::ResizeMode::CENTER_CROP);
         image_manip_queue->send(cfg);
       }
     }
-    auto img = img_queue->get<dai::ImgFrame>();
     auto img_mat = img->getCvFrame();
     auto crops = img->transformation.getSrcCrops();
     int x = 50, y = 50;
+    crop_msg = "(width, height, x_crop, y_crop, latency(ms)): ("
+        + std::to_string(width)
+        + ", " + std::to_string( height)
+        + ", " + std::to_string(x_crop)
+        + ", " + std::to_string(y_crop)
+        + ", " + std::to_string(CalcLatency(img->getTimestamp())) +  ")";
     cv::putText(
         img_mat, crop_msg, cv::Point(x, y-15), cv::FONT_HERSHEY_PLAIN, 1, cv::Scalar(0,0,0));
     int idx = 0;
     for(const auto& crop : crops){
       std::string title  = "Crop " + std::to_string(idx++);
-      std::string width  = "crop.size.width:  " + std::to_string(crop.size.width);
-      std::string height = "crop.size.height: " + std::to_string(crop.size.height);
-      std::string x0     = "x0:               " + std::to_string(crop.getPoints().begin()->x);
-      std::string y0     = "y0:               " + std::to_string(crop.getPoints().begin()->y);
+      std::string w = "crop.size.width:  " + std::to_string(crop.size.width);
+      std::string h = "crop.size.height: " + std::to_string(crop.size.height);
+      std::string x0     = "x0:          " + std::to_string(crop.getPoints().begin()->x);
+      std::string y0     = "y0:          " + std::to_string(crop.getPoints().begin()->y);
 
       cv::putText(img_mat, title, cv::Point(x,y), cv::FONT_HERSHEY_PLAIN, 1, cv::Scalar(0,0,0));
-      cv::putText(img_mat, width, cv::Point(x,y+20), cv::FONT_HERSHEY_PLAIN, 1, cv::Scalar(0,0,0));
-      cv::putText(img_mat, height, cv::Point(x,y+35), cv::FONT_HERSHEY_PLAIN, 1, cv::Scalar(0,0,0));
+      cv::putText(img_mat, w, cv::Point(x,y+20), cv::FONT_HERSHEY_PLAIN, 1, cv::Scalar(0,0,0));
+      cv::putText(img_mat, h, cv::Point(x,y+35), cv::FONT_HERSHEY_PLAIN, 1, cv::Scalar(0,0,0));
       cv::putText(img_mat, x0, cv::Point(x,y+50), cv::FONT_HERSHEY_PLAIN, 1, cv::Scalar(0,0,0));
       cv::putText(img_mat, y0, cv::Point(x,y+65), cv::FONT_HERSHEY_PLAIN, 1, cv::Scalar(0,0,0));
       y+=100;
